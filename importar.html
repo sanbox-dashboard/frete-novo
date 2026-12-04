@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Sanbox Logística · Importar base</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hind:wght@400;500;600;700&display=swap">
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
+<script src="sanbox-runtime.js"></script>
+<style>
+:root{--bg:#F4F4F4;--s:#fff;--fg:#313131;--mu:#6B6B6B;--ln:#DEDEDE;--ac:#FF7123;--ok:#1D7549;--bad:#B42318;--warn:#9A5A00}
+@media (prefers-color-scheme:dark){:root{--bg:#161616;--s:#1F1F1F;--fg:#ECECEC;--mu:#A3A3A3;--ln:#343434;--ac:#FF8A47;--ok:#5CC28D;--bad:#F08B81;--warn:#E2A54C}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 Hind,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.w{max-width:980px;margin:0 auto;padding:20px 16px 60px;display:flex;flex-direction:column;gap:16px}
+header{background:#313131;color:#fff;border-radius:12px;padding:12px 16px;border-bottom:3px solid var(--ac);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+header a{color:#FFB48A}
+.box{background:var(--s);border:1px solid var(--ln);border-radius:12px;padding:14px 16px}
+h1{font-size:19px;margin:0}h2{font-size:16px;margin:0 0 8px}
+table{border-collapse:collapse;width:100%;font-size:13.5px}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--ln)}td.r,th.r{text-align:right}
+button{font:600 14px Hind,system-ui,sans-serif;border-radius:8px;padding:9px 16px;border:1px solid var(--ln);background:var(--s);color:var(--fg);cursor:pointer}
+button.p{background:var(--ac);border-color:var(--ac);color:#231A14}button:disabled{opacity:.5;cursor:not-allowed}
+.mu{color:var(--mu)}.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+pre{white-space:pre-wrap;word-break:break-all;font-size:12px;background:var(--bg);padding:8px;border-radius:8px;max-height:220px;overflow:auto}
+progress{width:100%;height:14px;accent-color:var(--ac)}
+</style></head>
+<body><div class="w">
+<header><h1>Sanbox Logística · Importar base</h1><a href="./">voltar ao painel</a></header>
+<div class="box" id="st">Conectando…</div>
+<div class="box" id="passo1" hidden>
+  <h2>1. Escolha o arquivo exportado do painel</h2>
+  <p class="mu">Arquivo <b>base-sanbox-AAAA-MM-DD.json</b>, gerado no painel do claude.ai pelo link "Exportar base (cópia para o Firebase)", no rodapé. O arquivo é lido só no seu navegador.</p>
+  <input type="file" id="arq" accept=".json,application/json">
+</div>
+<div class="box" id="passo2" hidden></div>
+<div class="box" id="passo3" hidden></div>
+</div>
+<script>
+(async () => {
+  'use strict';
+  const $ = s => document.querySelector(s);
+  const INT = new Intl.NumberFormat('pt-BR');
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const db = await window.claude.use('db'), user = await window.claude.use('user');
+  if (!db || !user) { $('#st').textContent = 'Base indisponível.'; return; }
+  if (!(await user.isOwner())) { $('#st').innerHTML = '<b class="bad">Só o admin pode importar a base.</b>'; return; }
+  const me = await user.me();
+  $('#st').innerHTML = `Conectado como <b>${esc(me.email)}</b> (admin). Destino: Firebase <b>sanbox-logistica</b>.`;
+  $('#passo1').hidden = false;
+
+  let dados = null;
+  $('#arq').addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    $('#passo2').hidden = false; $('#passo2').textContent = 'Lendo o arquivo…'; $('#passo3').hidden = true;
+    try { dados = JSON.parse(await f.text()); } catch (err) { $('#passo2').innerHTML = '<b class="bad">Arquivo inválido (não é JSON).</b>'; return; }
+    if (dados.formato !== 'sanbox-base-v1' || !Array.isArray(dados.docs)) { $('#passo2').innerHTML = '<b class="bad">Este arquivo não é uma exportação da base do painel.</b>'; return; }
+    // totais por coleção (e tamanho aproximado)
+    const porCol = new Map(); let bytes = 0;
+    for (const [p, d] of dados.docs) { const k = p.split('/')[0] + (p.includes('/partes/') ? ' › partes' : ''); const b = JSON.stringify(d).length; bytes += b; const o = porCol.get(k) || { n: 0, b: 0 }; o.n++; o.b += b; porCol.set(k, o); }
+    const grandes = dados.docs.filter(([, d]) => JSON.stringify(d).length > 900000).map(([p]) => p);
+    const amostra = [];
+    for (const k of ['transportadoras', 'pedidos', 'ctes']) { const x = dados.docs.find(([p]) => p.startsWith(k + '/')); if (x) amostra.push(x); }
+    const resumo = d => { const s = JSON.stringify(d); return s.length > 600 ? s.slice(0, 600) + ' …' : s; };
+    const atual = await db.collection('transportadoras').get().catch(() => null);
+    const jaTem = atual && atual.size > 0;
+    $('#passo2').innerHTML = `<h2>2. Confira antes de gravar</h2>
+      <p>Exportado em <b>${esc(new Date(dados.exportadoEm).toLocaleString('pt-BR'))}</b> · <b>${INT.format(dados.docs.length)}</b> documentos · <b>${INT.format((dados.assets || []).length)}</b> anexos · cerca de <b>${INT.format(Math.round(bytes / 1048576))} MB</b>.</p>
+      <table><thead><tr><th>Coleção</th><th class="r">Documentos</th><th class="r">Tamanho (KB)</th></tr></thead><tbody>
+      ${[...porCol].sort((a, b) => a[0].localeCompare(b[0])).map(([k, o]) => `<tr><td>${esc(k)}</td><td class="r">${INT.format(o.n)}</td><td class="r">${INT.format(Math.round(o.b / 1024))}</td></tr>`).join('')}
+      <tr><td><b>Total</b></td><td class="r"><b>${INT.format(dados.docs.length)}</b></td><td class="r"><b>${INT.format(Math.round(bytes / 1024))}</b></td></tr></tbody></table>
+      ${grandes.length ? `<p class="bad">${grandes.length} documento(s) acima do limite do Firebase (1 MB): ${esc(grandes.slice(0, 5).join(', '))}. Eles serão pulados.</p>` : ''}
+      <h2 style="margin-top:14px">Amostra</h2>${amostra.map(([p, d]) => `<div class="mu">${esc(p)}</div><pre>${esc(resumo(d))}</pre>`).join('')}
+      ${jaTem ? '<p class="warn"><b>A base do Firebase já tem dados.</b> Documentos com o mesmo caminho serão substituídos; os demais ficam como estão.</p>' : ''}
+      <label><input type="checkbox" id="conf"> Conferi os totais e a amostra: pode gravar no Firebase.</label>
+      <div style="margin-top:10px"><button class="p" id="gravar" disabled>Gravar no Firebase</button></div>`;
+    $('#conf').onchange = () => { $('#gravar').disabled = !$('#conf').checked; };
+    $('#gravar').onclick = () => gravar(grandes);
+  });
+
+  async function gravar(pular) {
+    $('#gravar').disabled = true; $('#conf').disabled = true; $('#arq').disabled = true;
+    const p3 = $('#passo3'); p3.hidden = false;
+    const docs = dados.docs.filter(([p]) => !pular.includes(p));
+    const assets = dados.assets || [];
+    const total = docs.length + assets.length; let feitos = 0; const erros = [];
+    p3.innerHTML = `<h2>3. Gravando</h2><progress id="pg" max="${total}" value="0"></progress><div id="pt" class="mu"></div><div id="pe"></div>`;
+    const upd = () => { $('#pg').value = feitos; $('#pt').textContent = `${INT.format(feitos)} de ${INT.format(total)}${erros.length ? ` · ${erros.length} com erro` : ''}`; };
+    const tarefa = async ([p, d]) => {
+      for (let t = 0; t < 3; t++) { try { await db.doc(p).set(d); return; } catch (e) { if (t === 2) erros.push([p, e.code || e.message]); else await new Promise(r => setTimeout(r, 1500 * (t + 1))); } }
+    };
+    // 4 gravações em paralelo
+    let i = 0; const fila = async () => { while (i < docs.length) { const x = docs[i++]; await tarefa(x); feitos++; if (feitos % 10 === 0) upd(); } };
+    await Promise.all([fila(), fila(), fila(), fila()]); upd();
+    // anexos: mesmos ids, para as propostas das transportadoras continuarem abrindo
+    for (const a of assets) {
+      try {
+        const PARTE = 700000, n = Math.ceil((a.b64 || '').length / PARTE) || 1;
+        for (let k = 0; k < n; k++) await db.collection('_assets').doc(a.id).collection('partes').doc('p' + k).set({ b64: a.b64.slice(k * PARTE, (k + 1) * PARTE) });
+        await db.collection('_assets').doc(a.id).set({ contentType: a.contentType || 'application/octet-stream', sizeBytes: a.sizeBytes || 0, n, criadoEm: new Date().toISOString(), por: me.id, migrado: true });
+      } catch (e) { erros.push(['_assets/' + a.id, e.code || e.message]); }
+      feitos++; upd();
+    }
+    try { await db.collection('_migracao').doc(new Date().toISOString().replace(/[:.]/g, '-')).set({ origem: 'painel claude.ai', exportadoEm: dados.exportadoEm, importadoEm: new Date().toISOString(), por: me.email, docs: docs.length, anexos: assets.length, erros: erros.length, pulados: pular }); } catch (e) {}
+    $('#pe').innerHTML = erros.length
+      ? `<p class="bad"><b>${erros.length} documento(s) não gravados.</b> Rode a importação de novo com o mesmo arquivo: os já gravados são só substituídos.</p><pre>${esc(erros.slice(0, 50).map(e => e.join(' · ')).join('\n'))}</pre>`
+      : `<p class="ok"><b>Concluído:</b> ${INT.format(docs.length)} documentos e ${INT.format(assets.length)} anexos gravados no Firebase.</p><p><a href="./">Abrir o painel</a></p>`;
+  }
+})();
+</script>
+</body></html>

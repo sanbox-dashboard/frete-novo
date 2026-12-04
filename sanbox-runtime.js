@@ -23,7 +23,9 @@
   const AA = '__sbx_aa';
   const isPlain = v => v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
   function enc(v) {
-    if (Array.isArray(v)) return v.some(Array.isArray) ? { [AA]: JSON.stringify(v) } : v.map(enc);
+    // listas dentro de listas não são aceitas pelo Firestore; listas longas (ex.: itens de pedidos e CT-e) viram texto
+    // para não estourar o limite de 40 mil entradas de índice por documento
+    if (Array.isArray(v)) return (v.length > 200 || v.some(Array.isArray)) ? { [AA]: JSON.stringify(v) } : v.map(enc);
     if (isPlain(v)) { const o = {}; for (const k of Object.keys(v)) if (v[k] !== undefined) o[k] = enc(v[k]); return o; }
     return v;
   }
