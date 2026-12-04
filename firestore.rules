@@ -1,0 +1,34 @@
+rules_version = '2';
+// Regras de acesso do painel Sanbox Logística (projeto Firebase sanbox-logistica).
+// Só entra quem fez login com Google e tem o e-mail cadastrado na coleção "acesso".
+//   papel "leitura" = só consulta · "edicao" = consulta e edita · "admin" = edita e gerencia acessos
+// Os documentos de "acesso" são criados pela Rafaele no console do Firebase (o console não passa por estas regras).
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function logado() { return request.auth != null && request.auth.token.email_verified == true; }
+    function email() { return request.auth.token.email.lower(); }
+    function caminhoAcesso() { return /databases/$(database)/documents/acesso/$(email()); }
+    function temAcesso() { return logado() && exists(caminhoAcesso()); }
+    function papel() { return get(caminhoAcesso()).data.papel; }
+    function edita() { return temAcesso() && papel() in ['edicao', 'admin']; }
+    function admin() { return temAcesso() && papel() == 'admin'; }
+
+    // lista de acessos: cada pessoa lê o próprio; só admin altera
+    match /acesso/{e} {
+      allow read: if logado() && (e == email() || admin());
+      allow write: if admin();
+    }
+
+    // nome e e-mail de quem usa o painel (para mostrar o autor das edições)
+    match /usuarios/{uid} {
+      allow read: if temAcesso();
+      allow write: if temAcesso() && request.auth.uid == uid;
+    }
+
+    // todo o resto da base do painel
+    match /{col}/{resto=**} {
+      allow read: if temAcesso() && !(col in ['acesso']);
+      allow write: if edita() && !(col in ['acesso', 'usuarios']);
+    }
+  }
+}
